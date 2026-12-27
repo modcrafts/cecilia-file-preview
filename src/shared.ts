@@ -10,6 +10,9 @@ export interface FilePreviewConfig {
   prettyJson: boolean;
   showLineNumbers: boolean;
   wordWrap: boolean;
+  cardWidth: number;
+  expandedWidth: number;
+  expandedMaxHeight: number;
   maxPreviewKB: number;
   extraExtensions: string[];
 }
@@ -19,7 +22,10 @@ export const defaultConfig: FilePreviewConfig = {
   defaultMarkdownMode: 'rendered',
   prettyJson: true,
   showLineNumbers: true,
-  wordWrap: false,
+  wordWrap: true,
+  cardWidth: 460,
+  expandedWidth: 720,
+  expandedMaxHeight: 500,
   maxPreviewKB: 100,
   extraExtensions: [],
 };
@@ -30,6 +36,17 @@ export function normalizeConfig(raw: Record<string, unknown> | undefined): FileP
   const prettyJson = typeof raw?.prettyJson === 'boolean' ? raw.prettyJson : defaultConfig.prettyJson;
   const showLineNumbers = typeof raw?.showLineNumbers === 'boolean' ? raw.showLineNumbers : defaultConfig.showLineNumbers;
   const wordWrap = typeof raw?.wordWrap === 'boolean' ? raw.wordWrap : defaultConfig.wordWrap;
+  const rawCardWidth = typeof raw?.cardWidth === 'number' && Number.isFinite(raw.cardWidth) ? raw.cardWidth : defaultConfig.cardWidth;
+  const cardWidth = Math.min(760, Math.max(320, Math.round(rawCardWidth)));
+  const rawExpandedWidth =
+    typeof raw?.expandedWidth === 'number' && Number.isFinite(raw.expandedWidth) ? raw.expandedWidth : defaultConfig.expandedWidth;
+  const expandedWidth = Math.max(cardWidth, Math.min(1100, Math.max(460, Math.round(rawExpandedWidth))));
+  const rawExpandedMaxHeight =
+    typeof raw?.expandedMaxHeight === 'number' && Number.isFinite(raw.expandedMaxHeight)
+      ? raw.expandedMaxHeight
+      : defaultConfig.expandedMaxHeight;
+  const expandedMaxHeight =
+    rawExpandedMaxHeight <= 0 ? 0 : Math.min(900, Math.max(200, Math.round(rawExpandedMaxHeight)));
   const rawMaxKB = typeof raw?.maxPreviewKB === 'number' && Number.isFinite(raw.maxPreviewKB) ? raw.maxPreviewKB : defaultConfig.maxPreviewKB;
   const maxPreviewKB = Math.min(512, Math.max(16, Math.round(rawMaxKB)));
   const extraExtensions = Array.isArray(raw?.extraExtensions)
@@ -41,6 +58,9 @@ export function normalizeConfig(raw: Record<string, unknown> | undefined): FileP
     prettyJson,
     showLineNumbers,
     wordWrap,
+    cardWidth,
+    expandedWidth,
+    expandedMaxHeight,
     maxPreviewKB,
     extraExtensions,
   };

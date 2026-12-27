@@ -6,7 +6,7 @@ import {
 } from '@acidify/cecilia-plugin-sdk/renderer';
 import { MessageSegments, Skeleton, Spinner, toast } from '@acidify/cecilia-plugin-sdk/ui';
 import { useQuery } from '@tanstack/react-query';
-import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { FullscreenViewer } from './FullscreenViewer.tsx';
 import { tokenizeLine, tryPrettyJson } from './highlight.ts';
@@ -22,7 +22,9 @@ import {
 export type FileSegment = Extract<Segment, { type: 'file' }>;
 
 const collapsedVisibleLines = 12;
-const expandedMaxLines = 200;
+const collapsedPeekBytes = 8 * 1024;
+const expandedMaxLines = 500;
+const bottomThresholdPx = 80;
 
 function CopyIcon() {
   return (
@@ -93,6 +95,18 @@ function stopBubble(event: MouseEvent) {
   event.stopPropagation();
 }
 
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let curr = el?.parentElement ?? null;
+  while (curr && curr !== document.documentElement) {
+    const { overflowY } = window.getComputedStyle(curr);
+    if (overflowY === 'auto' || overflowY === 'scroll') {
+      return curr;
+    }
+    curr = curr.parentElement;
+  }
+  return null;
+}
+
 interface CodeLinesViewProps {
   lines: readonly string[];
   totalLines: number;
@@ -100,45 +114,55 @@ interface CodeLinesViewProps {
   syntax: FileClassification['syntax'];
   showLineNumbers: boolean;
   wordWrap: boolean;
+  onOpenFullscreen?: (event: MouseEvent) => void;
 }
 
-function CodeLinesView({ lines, totalLines, maxLines, syntax, showLineNumbers, wordWrap }: CodeLinesViewProps) {
-  const visible = lines.length > maxLines ? lines.slice(0, maxLines) : lines;
+function CodeLinesView({
+  lines,
+  totalLines,
+  maxLines,
+  syntax,
+  showLineNumbers,
+  wordWrap,
+  onOpenFullscreen,
+}: CodeLinesViewProps) {
+  const visible = useMemo(() => (lines.length > maxLines ? lines.slice(0, maxLines) : lines), [lines, maxLines]);
+  const tokenized = useMemo(() => visible.map((line) => tokenizeLine(line, syntax)), [syntax, visible]);
   const omitted = totalLines - visible.length;
 
   return (
     <div className={`fp-code-wrap selectable${wordWrap ? ' fp-wrap' : ''}`}>
-      <table className="fp-code-table">
-        <tbody>
-          {visible.map((line, idx) => {
-            const tokens = tokenizeLine(line, syntax);
-            return (
-              <tr key={idx} className="fp-code-row">
-                {showLineNumbers && (
-                  <td className="fp-line-no select-none" aria-hidden="true">
-                    {idx + 1}
-                  </td>
-                )}
-                <td className="fp-line-code">
-                  {tokens.length === 0
-                    ? '\u200b'
-                    : tokens.map((token, tIdx) =>
-                        token.kind === 'plain' ? (
-                          <span key={tIdx}>{token.value}</span>
-                        ) : (
-                          <span key={tIdx} className={`fp-tok-${token.kind}`}>
-                            {token.value}
-                          </span>
-                        ),
-                      )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {omitted > 0 && (
-        <div className="fp-omitted-hint select-none">还有 {omitted.toLocaleString('zh-CN')} 行未在此处展开，可点击全屏查看或下载完整文件</div>
+      <div className="fp-code-list">
+        {tokenized.map((tokens, idx) => (
+          <div key={idx} className="fp-code-line">
+            {showLineNumbers && (
+              <span className="fp-code-gutter select-none" aria-hidden="true">
+                {idx + 1}
+              </span>
+            )}
+            <span className="fp-code-text">
+              {tokens.length === 0
+                ? '\u200b'
+                : tokens.map((token, tIdx) =>
+                    token.kind === 'plain' ? (
+                      <span key={tIdx}>{token.value}</span>
+                    ) : (
+                      <span key={tIdx} className={`fp-tok-${token.kind}`}>
+                        {token.value}
+                      </span>
+                    ),
+                  )}
+            </span>
+          </div>
+        ))}
+      </div>
+      {omitted > 0 && onOpenFullscreen && (
+        <div className="fp-omitted-hint select-none">
+          <span>还有 {omitted.toLocaleString('zh-CN')} 行未展开</span>
+          <button type="button" className="fp-omitted-link" onClick={onOpenFullscreen}>
+            弹窗查看全部
+          </button>
+        </div>
       )}
     </div>
   );
@@ -164,13 +188,20 @@ export function InlineFilePreviewCard({
   renderDefault,
 }: InlineFilePreviewCardProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number>(undefined);
+  const expandPinRef = useRef<HTMLElement | null>(null);
+  const collapsePinRef = useRef<HTMLElement | null>(null);
   const [inView, setInView] = useState(false);
   const [manualTriggered, setManualTriggered] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [hasExpandedOnce, setHasExpandedOnce] = useState(false);
   const [mdMode, setMdMode] = useState<MarkdownViewMode>(config.defaultMarkdownMode);
   const [prettyJson, setPrettyJson] = useState(config.prettyJson);
   const [wordWrap, setWordWrap] = useState(config.wordWrap);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
 
   // Sync defaults when user changes plugin settings.
   useEffect(() => {
@@ -204,7 +235,10 @@ export function InlineFilePreviewCard({
     return () => observer.disconnect();
   }, [config.loadMode, inView]);
 
-  const maxBytes = config.maxPreviewKB * 1024;
+  const fullBytes = config.maxPreviewKB * 1024;
+  const isSmallFile = segment.size > 0 && segment.size <= collapsedPeekBytes;
+  // In initial collapsed mode, only pull an 8 KB head slice for larger files; keep fullBytes once expanded.
+  const requestedBytes = expanded || hasExpandedOnce || isSmallFile ? fullBytes : Math.min(collapsedPeekBytes, fullBytes);
   const shouldLoad = Boolean(segment.fileId) && (config.loadMode === 'auto' ? inView : manualTriggered);
 
   const requestPayload: PreviewRequest = useMemo(
@@ -215,9 +249,22 @@ export function InlineFilePreviewCard({
       outgoing: fileContext.outgoing,
       name: segment.name,
       size: segment.size,
-      maxBytes,
+      maxBytes: requestedBytes,
     }),
-    [fileContext.outgoing, fileContext.peer, maxBytes, segment.fileId, segment.hash, segment.name, segment.size],
+    [fileContext.outgoing, fileContext.peer, requestedBytes, segment.fileId, segment.hash, segment.name, segment.size],
+  );
+
+  const fullRequestPayload: PreviewRequest = useMemo(
+    () => ({
+      peer: fileContext.peer,
+      fileId: segment.fileId,
+      hash: segment.hash,
+      outgoing: fileContext.outgoing,
+      name: segment.name,
+      size: segment.size,
+      maxBytes: fullBytes,
+    }),
+    [fileContext.outgoing, fileContext.peer, fullBytes, segment.fileId, segment.hash, segment.name, segment.size],
   );
 
   const query = useQuery({
@@ -226,10 +273,11 @@ export function InlineFilePreviewCard({
       fileContext.peer.uin,
       segment.fileId,
       segment.hash ?? '',
-      maxBytes,
+      requestedBytes,
     ]),
     queryFn: ({ signal }) => ctx.rpc.query<PreviewResult>('preview', requestPayload, { signal }),
     enabled: shouldLoad,
+    placeholderData: (previousData) => previousData,
     staleTime: 10 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     retry: false,
@@ -237,6 +285,7 @@ export function InlineFilePreviewCard({
 
   const data = query.data;
   const okData = data?.status === 'ok' ? data : undefined;
+  const isPeekOnly = Boolean(okData?.truncated && okData.previewBytes < fullBytes);
 
   const jsonInfo = useMemo(
     () => (okData && classification.kind === 'json' ? tryPrettyJson(okData.text, okData.truncated) : null),
@@ -249,9 +298,78 @@ export function InlineFilePreviewCard({
       : (okData?.text ?? '');
 
   const lines = useMemo(() => (displayText.length === 0 ? [] : displayText.split('\n')), [displayText]);
-  const isLongCode = lines.length > collapsedVisibleLines;
+  const isLongCode = lines.length > collapsedVisibleLines || (wordWrap && displayText.length > 480);
   const isLongMarkdown = (okData?.lineCount ?? 0) > 8 || (okData?.text.length ?? 0) > 420;
-  const isCollapsible = classification.kind === 'markdown' && mdMode === 'rendered' ? isLongMarkdown : isLongCode;
+  const isCollapsible =
+    isPeekOnly || (classification.kind === 'markdown' && mdMode === 'rendered' ? isLongMarkdown : isLongCode);
+  const showCollapseToggle = expanded || isCollapsible;
+
+  // Only anchor scrollTop when the user is already pinned at the bottom of the chat;
+  // when reading in the middle of history, never touch scrollTop so expand/collapse returns to the exact same spot.
+  useLayoutEffect(() => {
+    if (!expanded) {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      const pinEl = collapsePinRef.current;
+      collapsePinRef.current = null;
+      if (!pinEl) return;
+      let tries = 0;
+      let rafId = 0;
+      const pinBottom = () => {
+        if (!pinEl.isConnected) return;
+        const target = pinEl.scrollHeight - pinEl.clientHeight;
+        if (target - pinEl.scrollTop > 1) {
+          pinEl.scrollTop = target;
+        }
+        if (tries < 2) {
+          tries += 1;
+          rafId = window.requestAnimationFrame(pinBottom);
+        }
+      };
+      rafId = window.requestAnimationFrame(pinBottom);
+      return () => window.cancelAnimationFrame(rafId);
+    }
+
+    const pinEl = expandPinRef.current;
+    if (!pinEl) return;
+    // Keep bottom pin alive until an 8KB->full upgrade completes so newly arriving content also expands upward.
+    if (!query.isFetching && !isPeekOnly) {
+      expandPinRef.current = null;
+    }
+
+    let tries = 0;
+    let rafId = 0;
+    const pinBottom = () => {
+      if (!pinEl.isConnected) return;
+      const target = pinEl.scrollHeight - pinEl.clientHeight;
+      if (target - pinEl.scrollTop > 1) {
+        pinEl.scrollTop = target;
+      }
+      if (tries < 2) {
+        tries += 1;
+        rafId = window.requestAnimationFrame(pinBottom);
+      }
+    };
+
+    pinBottom();
+    return () => window.cancelAnimationFrame(rafId);
+  }, [expanded, isPeekOnly, lines.length, okData?.previewBytes, query.isFetching]);
+
+  const toggleExpanded = (event: MouseEvent) => {
+    event.stopPropagation();
+    const scrollEl = findScrollParent(containerRef.current);
+    const isAtBottom = scrollEl
+      ? scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) <= bottomThresholdPx
+      : false;
+    if (!expanded) {
+      expandPinRef.current = isAtBottom ? scrollEl : null;
+      setHasExpandedOnce(true);
+      setExpanded(true);
+    } else {
+      expandPinRef.current = null;
+      collapsePinRef.current = isAtBottom ? scrollEl : null;
+      setExpanded(false);
+    }
+  };
 
   const handleCopy = (event: MouseEvent) => {
     event.stopPropagation();
@@ -260,8 +378,11 @@ export function InlineFilePreviewCard({
       .clipboard.writeText(displayText)
       .then(() => {
         setCopied(true);
-        toast('已复制预览内容');
-        window.setTimeout(() => setCopied(false), 1500);
+        toast(
+          okData.truncated ? `已复制前 ${formatBytes(okData.previewBytes)} 预览内容` : '已复制预览内容',
+        );
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
       })
       .catch(() => toast.danger('复制失败'));
   };
@@ -269,17 +390,25 @@ export function InlineFilePreviewCard({
   const openFullscreen = (event: MouseEvent) => {
     event.stopPropagation();
     if (!okData) return;
+    setHasExpandedOnce(true);
+    const originRect = containerRef.current?.getBoundingClientRect() ?? null;
+    const getOriginRect = () => containerRef.current?.getBoundingClientRect() ?? null;
     const key = `file-preview:${fileContext.peer.scene}:${fileContext.peer.uin}:${segment.fileId}`;
     ctx.overlays.open(key, ({ close }) => (
       <FullscreenViewer
+        ctx={ctx}
         fileName={segment.name}
         classification={classification}
         peer={fileContext.peer}
-        data={okData}
+        fullRequest={fullRequestPayload}
+        initialData={okData}
+        needsFullFetch={isPeekOnly}
         config={config}
         initialMarkdownMode={mdMode}
         initialPrettyJson={prettyJson}
         initialWordWrap={wordWrap}
+        originRect={originRect}
+        getOriginRect={getOriginRect}
         onClose={close}
       />
     ));
@@ -313,22 +442,34 @@ export function InlineFilePreviewCard({
     return <>{renderDefault()}</>;
   }
 
+  const cardStyle = {
+    '--fp-card-width': `${config.cardWidth}px`,
+    '--fp-expanded-width': `${config.expandedWidth}px`,
+    '--fp-expanded-max-h': config.expandedMaxHeight > 0 ? `${config.expandedMaxHeight}px` : 'none',
+  } as CSSProperties;
+
   return (
-    <div ref={containerRef} className={`fp-card${inline ? ' fp-card-inline' : ''}`}>
+    <div
+      ref={containerRef}
+      style={cardStyle}
+      className={`fp-card${expanded ? ' fp-card-expanded' : ''}${inline ? ' fp-card-inline' : ''}`}
+    >
       {/* Header toolbar */}
       <div className="fp-header select-none" onClick={stopBubble}>
         <div className="fp-header-left">
           <span className="fp-badge">{classification.languageLabel}</span>
           {okData && (
             <span className="fp-meta-text">
-              {lines.length.toLocaleString('zh-CN')} 行
+              {isPeekOnly
+                ? `预览前 ${formatBytes(okData.previewBytes)}`
+                : `${lines.length.toLocaleString('zh-CN')}${okData.truncated ? '+' : ''} 行`}
               {okData.encoding === 'gb18030' ? ' · GB18030' : ''}
             </span>
           )}
-          {query.isFetching && !okData && (
+          {query.isFetching && (
             <span className="fp-loading-inline">
               <Spinner size="sm" />
-              <span>加载预览…</span>
+              <span>{okData ? '加载更多…' : '加载预览…'}</span>
             </span>
           )}
         </div>
@@ -428,56 +569,65 @@ export function InlineFilePreviewCard({
         </div>
       ) : okData ? (
         <>
-          <div
-            className={`fp-body${expanded ? ' fp-body-expanded' : ' fp-body-collapsed'}${
-              !expanded && isCollapsible ? ' fp-body-faded' : ''
-            }`}
-            onClick={stopBubble}
-          >
-            {okData.text.length === 0 ? (
-              <div className="fp-empty select-none">（空文件）</div>
-            ) : classification.kind === 'markdown' && mdMode === 'rendered' ? (
-              <div className="fp-md-view selectable">
-                <MessageSegments
-                  segments={[{ type: 'markdown', content: okData.text }]}
-                  peer={fileContext.peer}
-                  outgoing={false}
+          <div className={`fp-body-shell${!expanded && isCollapsible ? ' fp-body-faded' : ''}`}>
+            <div
+              ref={bodyRef}
+              className={`fp-body${
+                expanded
+                  ? config.expandedMaxHeight > 0
+                    ? ' fp-body-expanded-scroll'
+                    : ' fp-body-expanded'
+                  : isCollapsible
+                    ? ' fp-body-collapsed'
+                    : ''
+              }`}
+              onClick={stopBubble}
+            >
+              {okData.text.length === 0 ? (
+                <div className="fp-empty select-none">（空文件）</div>
+              ) : classification.kind === 'markdown' && mdMode === 'rendered' ? (
+                <div className="fp-md-view selectable">
+                  <MessageSegments
+                    segments={[{ type: 'markdown', content: okData.text }]}
+                    peer={fileContext.peer}
+                    outgoing={false}
+                  />
+                </div>
+              ) : (
+                <CodeLinesView
+                  lines={lines}
+                  totalLines={lines.length}
+                  maxLines={expanded ? expandedMaxLines : collapsedVisibleLines}
+                  syntax={classification.syntax}
+                  showLineNumbers={config.showLineNumbers}
+                  wordWrap={wordWrap}
+                  onOpenFullscreen={expanded ? openFullscreen : undefined}
                 />
-              </div>
-            ) : (
-              <CodeLinesView
-                lines={lines}
-                totalLines={lines.length}
-                maxLines={expanded ? expandedMaxLines : collapsedVisibleLines}
-                syntax={classification.syntax}
-                showLineNumbers={config.showLineNumbers}
-                wordWrap={wordWrap}
-              />
-            )}
+              )}
+            </div>
           </div>
 
-          {(isCollapsible || okData.truncated) && (
+          {(showCollapseToggle || okData.truncated) && (
             <div className="fp-subbar select-none" onClick={stopBubble}>
-              {isCollapsible ? (
-                <button
-                  type="button"
-                  className="fp-expand-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setExpanded((e) => !e);
-                  }}
-                >
+              {showCollapseToggle ? (
+                <button type="button" className="fp-expand-btn" onClick={toggleExpanded}>
                   <ChevronIcon rotated={expanded} />
                   <span>
                     {expanded
                       ? '收起预览'
-                      : `展开全部（共 ${lines.length.toLocaleString('zh-CN')} 行）`}
+                      : isPeekOnly
+                        ? okData.totalBytes > fullBytes
+                          ? '展开更多预览'
+                          : '展开完整预览'
+                        : lines.length > expandedMaxLines
+                          ? `展开预览（前 ${expandedMaxLines} / 共 ${lines.length.toLocaleString('zh-CN')} 行）`
+                          : `展开全部（共 ${lines.length.toLocaleString('zh-CN')} 行）`}
                   </span>
                 </button>
               ) : (
                 <span />
               )}
-              {okData.truncated && (
+              {okData.truncated && !isPeekOnly && (
                 <span className="fp-trunc-badge" title="文件超过单次预览上限，完整内容请下载查看">
                   仅显示前 {formatBytes(okData.previewBytes)} / {formatBytes(okData.totalBytes)}
                 </span>

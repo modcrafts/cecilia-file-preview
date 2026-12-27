@@ -4,7 +4,7 @@
   "id": "file-preview",
   "name": "文件内联预览",
   "description": "在聊天消息流中以 Discord 风格内联预览 JSON、Markdown、代码与纯文本文件",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "modcrafts",
   "permissions": ["media:read", "network", "cache"],
   "main": "main.mjs",
@@ -15,7 +15,10 @@
     "defaultMarkdownMode": "rendered",
     "prettyJson": true,
     "showLineNumbers": true,
-    "wordWrap": false,
+    "wordWrap": true,
+    "cardWidth": 460,
+    "expandedWidth": 720,
+    "expandedMaxHeight": 500,
     "maxPreviewKB": 100,
     "extraExtensions": []
   },
@@ -55,8 +58,35 @@
     "wordWrap": {
       "type": "boolean",
       "title": "代码自动换行",
-      "description": "关闭时保持单行横向滚动，避免长代码折行",
-      "default": false
+      "description": "默认自动折行显示长代码；关闭时保持单行横向滚动",
+      "default": true
+    },
+    "cardWidth": {
+      "type": "number",
+      "title": "默认卡片宽度 (px)",
+      "description": "折叠状态下内联预览卡片的宽度，仍受聊天窗口宽度限制",
+      "default": 460,
+      "min": 320,
+      "max": 760,
+      "step": 20
+    },
+    "expandedWidth": {
+      "type": "number",
+      "title": "展开预览宽度 (px)",
+      "description": "点击展开预览后卡片的宽度，最大受限于聊天窗口可用宽度",
+      "default": 720,
+      "min": 460,
+      "max": 1100,
+      "step": 20
+    },
+    "expandedMaxHeight": {
+      "type": "number",
+      "title": "展开预览最大高度 (px)",
+      "description": "展开后卡片内滚动区域的最大高度（非零下限 200）；设为 0 则不限高度",
+      "default": 500,
+      "min": 0,
+      "max": 900,
+      "step": 50
     },
     "maxPreviewKB": {
       "type": "number",

@@ -42,11 +42,17 @@
   --fp-mark-active-bg: rgba(245, 165, 36, 0.55);
 }
 
+/* Lift Cecilia's --bubble-max-w cap specifically on the bubble column hosting a file preview card */
+div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
+  max-width: min(88%, 1120px) !important;
+}
+
 .fp-card {
-  display: flex;
-  flex-direction: column;
-  width: min(460px, 100%);
+  display: block;
+  width: var(--fp-card-width, 460px);
   max-width: 100%;
+  min-width: 0;
+  contain: inline-size;
   overflow: hidden;
   border-radius: 14px;
   border: 1px solid var(--separator);
@@ -57,8 +63,13 @@
   white-space: normal;
 }
 
+.fp-card-expanded {
+  width: var(--fp-expanded-width, 720px);
+}
+
 .fp-card-compact {
-  width: min(320px, 100%);
+  width: 320px;
+  max-width: 100%;
 }
 
 .fp-card-inline {
@@ -125,6 +136,22 @@
 }
 
 .fp-action-btn,
+.fp-icon-btn,
+.fp-expand-btn,
+.fp-seg-btn,
+.fp-omitted-link {
+  outline: none;
+}
+
+.fp-action-btn:focus-visible,
+.fp-icon-btn:focus-visible,
+.fp-expand-btn:focus-visible,
+.fp-seg-btn:focus-visible,
+.fp-omitted-link:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus, var(--accent-soft-foreground));
+}
+
+.fp-action-btn,
 .fp-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -185,12 +212,22 @@
   transform: rotate(180deg);
 }
 
-/* Preview body */
-.fp-body {
+/* Non-scrolling wrapper so the collapsed bottom fade mask stays fixed even when scrolling horizontally */
+.fp-body-shell {
   position: relative;
+  display: block;
+  width: 100%;
+  background: var(--background);
+}
+
+/* Preview body: scrolls horizontally for long lines without ever affecting card width */
+.fp-body {
+  display: block;
+  position: relative;
+  width: 100%;
   background: var(--background);
   overflow-x: auto;
-  overflow-y: auto;
+  overflow-y: hidden;
 }
 
 .fp-body-collapsed {
@@ -198,8 +235,14 @@
   overflow-y: hidden;
 }
 
+.fp-body-expanded-scroll {
+  max-height: var(--fp-expanded-max-h, 500px);
+  overflow-y: auto;
+}
+
 .fp-body-expanded {
-  max-height: 460px;
+  max-height: none;
+  overflow-y: hidden;
 }
 
 .fp-body-faded::after {
@@ -284,6 +327,49 @@
   color: var(--foreground);
 }
 
+.fp-code-list {
+  min-width: max-content;
+}
+
+.fp-wrap .fp-code-list {
+  min-width: 0;
+  width: 100%;
+}
+
+.fp-code-line {
+  display: flex;
+  align-items: stretch;
+}
+
+.fp-code-line:hover {
+  background: var(--default);
+}
+
+.fp-code-gutter {
+  flex: none;
+  width: 44px;
+  padding: 0 10px;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border-right: 1px solid var(--separator);
+}
+
+.fp-code-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.fp-wrap .fp-code-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .fp-code-table {
   width: 100%;
   border-collapse: collapse;
@@ -320,11 +406,31 @@
 }
 
 .fp-omitted-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   padding: 8px 12px 4px;
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: 11px;
-  text-align: center;
+  font-size: 11.5px;
+}
+
+.fp-omitted-link {
+  border: none;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-foreground);
+  padding: 2px 8px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.fp-omitted-link:hover {
+  filter: brightness(0.95);
 }
 
 /* Token colors */
@@ -440,27 +546,7 @@
   background: var(--default-hover) !important;
 }
 
-/* Fullscreen File Viewer Overlay (wide, IDE/Discord-grade reader) */
-@keyframes fp-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes fp-sheet-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
+/* Fullscreen File Viewer Overlay (wide, IDE/Discord-grade reader with FLIP zoom) */
 .fp-overlay {
   position: fixed;
   inset: 0;
@@ -471,7 +557,6 @@
   padding: 24px;
   background: rgba(0, 0, 0, 0.52);
   backdrop-filter: blur(4px);
-  animation: fp-fade-in 140ms ease-out;
 }
 
 .fp-viewer {
@@ -487,8 +572,11 @@
   background: var(--surface);
   color: var(--foreground);
   box-shadow: var(--overlay-shadow, 0 24px 60px rgba(0, 0, 0, 0.35));
-  animation: fp-sheet-in 180ms cubic-bezier(0.22, 1.12, 0.36, 1);
-  transition: width 160ms ease, height 160ms ease, border-radius 160ms ease;
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1), height 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fp-viewer-animating {
+  will-change: transform, opacity;
 }
 
 .fp-viewer-max {
@@ -585,6 +673,11 @@
   font-weight: 500;
 }
 
+.fp-viewer-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .fp-viewer-close:hover {
   background: var(--danger-soft, rgba(239, 68, 68, 0.14));
   color: var(--danger-soft-foreground, var(--danger, #ef4444));
@@ -636,6 +729,18 @@
   min-height: 0;
   overflow: auto;
   background: var(--background);
+}
+
+/* Lock scroll overflow and immediately suppress Cecilia's portal OverlayScrollbars during open/close flight */
+.fp-viewer-animating .fp-viewer-body {
+  overflow: hidden;
+}
+
+body:has(.fp-viewer-animating) .overlay-scrollbar-root,
+body:has(.fp-viewer-animating) .overlay-scrollbar {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  transition: none !important;
 }
 
 .fp-viewer-empty {
@@ -741,4 +846,11 @@
 
 .fp-trunc-pill {
   color: var(--accent-soft-foreground);
+}
+
+.fp-viewer-status-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--danger-soft-foreground, var(--danger, #ef4444));
 }

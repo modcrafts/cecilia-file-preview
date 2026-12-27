@@ -1,20 +1,24 @@
 import { defineMainPlugin } from '@acidify/cecilia-plugin-sdk/main';
 
+import { createHash } from 'node:crypto';
+
 import { decodePreviewBytes, readResponseCapped } from './decoder.ts';
 import type { PreviewRequest, PreviewResult } from './shared.ts';
 
-const minPreviewBytes = 16 * 1024;
+const minPreviewBytes = 4 * 1024;
 const maxPreviewBytes = 512 * 1024;
 const cacheTtlMs = 24 * 60 * 60 * 1000;
 const fetchTimeoutMs = 15_000;
 
-function clampMaxBytes(raw: number): number {
+export function clampMaxBytes(raw: number): number {
   if (!Number.isFinite(raw)) return 100 * 1024;
   return Math.min(maxPreviewBytes, Math.max(minPreviewBytes, Math.floor(raw)));
 }
 
-function buildCacheKey(req: PreviewRequest, maxBytes: number): string {
-  return `v1:${req.peer.scene}:${req.peer.uin}:${req.fileId}:${req.hash ?? ''}:${maxBytes}`;
+export function buildCacheKey(req: PreviewRequest, maxBytes: number): string {
+  // Cecilia's managed cache enforces a 128-character key limit, while C2C fileId + hash can exceed 128 chars.
+  const raw = `v1:${req.peer.scene}:${req.peer.uin}:${req.fileId}:${req.hash ?? ''}:${maxBytes}`;
+  return `v1:${createHash('sha256').update(raw).digest('hex')}`;
 }
 
 function isHttpUrl(raw: string): boolean {
@@ -58,7 +62,10 @@ export default defineMainPlugin({
       const maxBytes = clampMaxBytes(input.maxBytes);
       const cacheKey = buildCacheKey(input, maxBytes);
 
-      const cached = await ctx.cache.get<PreviewResult>(cacheKey, 'previews');
+      const cached = await ctx.cache.get<PreviewResult>(cacheKey, 'previews').catch((error) => {
+        ctx.logger.warn('Failed to read preview cache', error);
+        return undefined;
+      });
       if (cached && (cached.status === 'ok' || cached.status === 'binary')) {
         return cached;
       }
@@ -117,7 +124,9 @@ export default defineMainPlugin({
               encoding: 'utf-8',
               lineCount: 0,
             };
-            await ctx.cache.set(cacheKey, emptyResult, { category: 'previews', ttlMs: cacheTtlMs });
+            await ctx.cache.set(cacheKey, emptyResult, { category: 'previews', ttlMs: cacheTtlMs }).catch((error) => {
+              ctx.logger.warn('Failed to write empty preview cache', error);
+            });
             return emptyResult;
           }
 
@@ -131,8 +140,14 @@ export default defineMainPlugin({
             return { status: 'unavailable', reason: `拉取失败 (HTTP ${response.status})` };
           }
 
-          const { bytes, truncated, totalBytes } = await readResponseCapped(response, maxBytes, input.size);
-          const result = decodePreviewBytes(bytes, truncated, totalBytes);
+          let result: PreviewResult;
+          try {
+            const { bytes, truncated, totalBytes } = await readResponseCapped(response, maxBytes, input.size);
+            result = decodePreviewBytes(bytes, truncated, totalBytes);
+          } catch (error) {
+            ctx.logger.warn(`Failed to read preview stream for ${input.name}`, error);
+            return { status: 'unavailable', reason: '读取文件内容失败' };
+          }
 
           if (result.status === 'ok' || result.status === 'binary') {
             await ctx.cache.set(cacheKey, result, { category: 'previews', ttlMs: cacheTtlMs }).catch((error) => {
@@ -140,9 +155,14 @@ export default defineMainPlugin({
             });
           }
           return result;
-        })().finally(() => {
-          inFlight.delete(cacheKey);
-        });
+        })()
+          .catch((error): PreviewResult => {
+            ctx.logger.warn(`Unexpected preview error for ${input.name}`, error);
+            return { status: 'unavailable', reason: '预览加载失败' };
+          })
+          .finally(() => {
+            inFlight.delete(cacheKey);
+          });
 
         inFlight.set(cacheKey, task);
       }

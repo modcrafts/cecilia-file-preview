@@ -1,7 +1,8 @@
 import type { Peer } from '@acidify/cecilia-plugin-sdk/model';
-import { getCeciliaSdk } from '@acidify/cecilia-plugin-sdk/renderer';
-import { MessageSegments, toast } from '@acidify/cecilia-plugin-sdk/ui';
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { getCeciliaSdk, type RendererExtensionContext } from '@acidify/cecilia-plugin-sdk/renderer';
+import { MessageSegments, Spinner, toast } from '@acidify/cecilia-plugin-sdk/ui';
+import { useQuery } from '@tanstack/react-query';
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { tokenizeLine, tryPrettyJson } from './highlight.ts';
 import {
@@ -9,6 +10,7 @@ import {
   type FilePreviewConfig,
   formatBytes,
   type MarkdownViewMode,
+  type PreviewRequest,
   type PreviewResult,
 } from './shared.ts';
 
@@ -124,28 +126,90 @@ function renderHighlightedValue(value: string, needleLower: string, isCurrentLin
 }
 
 export interface FullscreenViewerProps {
+  ctx: RendererExtensionContext;
   fileName: string;
   classification: FileClassification;
   peer: Peer;
-  data: Extract<PreviewResult, { status: 'ok' }>;
+  fullRequest: PreviewRequest;
+  initialData: Extract<PreviewResult, { status: 'ok' }>;
+  needsFullFetch: boolean;
   config: FilePreviewConfig;
   initialMarkdownMode: MarkdownViewMode;
   initialPrettyJson: boolean;
   initialWordWrap: boolean;
+  originRect?: DOMRect | null;
+  getOriginRect?: () => DOMRect | null;
   onClose: () => void;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined') {
+    const mode = document.documentElement.dataset.motion;
+    if (mode === 'reduce') return true;
+    if (mode === 'full') return false;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  return false;
+}
+
+function isRectVisibleInViewport(rect: DOMRect | null | undefined): rect is DOMRect {
+  if (!rect || rect.width < 16 || rect.height < 16) return false;
+  return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+}
+
+function computeUniformFlipTransform(from: DOMRect, to: DOMRect): string {
+  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+  const scale = Math.min(1, Math.max(0.42, Math.min(from.width / to.width, from.height / to.height)));
+  return `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+}
+
 export function FullscreenViewer({
+  ctx,
   fileName,
   classification,
   peer,
-  data,
+  fullRequest,
+  initialData,
+  needsFullFetch,
   config,
   initialMarkdownMode,
   initialPrettyJson,
   initialWordWrap,
+  originRect,
+  getOriginRect,
   onClose,
 }: FullscreenViewerProps) {
+  const fullQuery = useQuery({
+    queryKey: ctx.rpc.queryKey('preview', [
+      fullRequest.peer.scene,
+      fullRequest.peer.uin,
+      fullRequest.fileId,
+      fullRequest.hash ?? '',
+      fullRequest.maxBytes,
+    ]),
+    queryFn: ({ signal }) => ctx.rpc.query<PreviewResult>('preview', fullRequest, { signal }),
+    enabled: needsFullFetch,
+    staleTime: 10 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
+    retry: false,
+  });
+
+  const data = fullQuery.data?.status === 'ok' ? fullQuery.data : initialData;
+  const isUpgrading = needsFullFetch && fullQuery.isFetching && fullQuery.data?.status !== 'ok';
+  const upgradeFailedReason =
+    needsFullFetch && !fullQuery.isFetching
+      ? fullQuery.data?.status === 'unavailable'
+        ? fullQuery.data.reason
+        : fullQuery.isError
+          ? fullQuery.error instanceof Error && fullQuery.error.message
+            ? fullQuery.error.message
+            : '完整内容拉取失败'
+          : null
+      : null;
+
   const [mdMode, setMdMode] = useState<MarkdownViewMode>(initialMarkdownMode);
   const [prettyJson, setPrettyJson] = useState(initialPrettyJson);
   const [showLineNumbers, setShowLineNumbers] = useState(config.showLineNumbers);
@@ -153,6 +217,14 @@ export function FullscreenViewer({
   const [maximized, setMaximized] = useState(false);
   const [copied, setCopied] = useState(false);
   const [renderedLimit, setRenderedLimit] = useState(initialDialogLines);
+  const [animating, setAnimating] = useState(() => !prefersReducedMotion());
+
+  // FLIP animation refs (capture initial originRect once so open animation never replays)
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const initialOriginRef = useRef(originRect);
+  const openAnimsRef = useRef<Animation[]>([]);
+  const closingRef = useRef(false);
 
   // In-viewer find state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -164,6 +236,112 @@ export function FullscreenViewer({
   const copyTimerRef = useRef<number>(undefined);
 
   useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  // FLIP open animation via Web Animations API (uniform scale, no overshoot, overflow locked during flight).
+  useLayoutEffect(() => {
+    const overlayEl = overlayRef.current;
+    const viewerEl = viewerRef.current;
+    if (!overlayEl || !viewerEl || prefersReducedMotion()) {
+      setAnimating(false);
+      return;
+    }
+
+    const origin = initialOriginRef.current;
+    const finalRect = viewerEl.getBoundingClientRect();
+    const fromTransform = isRectVisibleInViewport(origin)
+      ? computeUniformFlipTransform(origin, finalRect)
+      : 'translate3d(0, 8px, 0) scale(0.96)';
+
+    const overlayAnim = overlayEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: 140,
+      easing: 'ease-out',
+    });
+    const viewerAnim = viewerEl.animate(
+      [
+        { transform: fromTransform, opacity: 0.72 },
+        { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
+      ],
+      {
+        duration: 165,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      },
+    );
+    openAnimsRef.current = [overlayAnim, viewerAnim];
+
+    let cancelled = false;
+    void viewerAnim.finished
+      .catch(() => undefined)
+      .finally(() => {
+        openAnimsRef.current = [];
+        if (!cancelled && !closingRef.current) {
+          setAnimating(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      overlayAnim.cancel();
+      viewerAnim.cancel();
+      openAnimsRef.current = [];
+    };
+  }, []);
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+
+    const overlayEl = overlayRef.current;
+    const viewerEl = viewerRef.current;
+    if (!overlayEl || !viewerEl || prefersReducedMotion()) {
+      for (const anim of openAnimsRef.current) anim.cancel();
+      openAnimsRef.current = [];
+      onClose();
+      return;
+    }
+
+    // Capture current animated visual state before cancelling any in-flight open animation.
+    const computedViewer = window.getComputedStyle(viewerEl);
+    const startTransform = computedViewer.transform && computedViewer.transform !== 'none'
+      ? computedViewer.transform
+      : 'translate3d(0, 0, 0) scale(1)';
+    const startOpacity = Number.parseFloat(computedViewer.opacity) || 1;
+    const startOverlayOpacity = Number.parseFloat(window.getComputedStyle(overlayEl).opacity) || 1;
+
+    for (const anim of openAnimsRef.current) anim.cancel();
+    openAnimsRef.current = [];
+
+    // Lock body overflow synchronously and mark inert so Cecilia's OverlayScrollbars detaches without global resize.
+    viewerEl.classList.add('fp-viewer-animating');
+    overlayEl.setAttribute('aria-hidden', 'true');
+    overlayEl.inert = true;
+    overlayEl.style.pointerEvents = 'none';
+
+    const restingRect = viewerEl.getBoundingClientRect();
+    const liveOrigin = getOriginRect?.() ?? initialOriginRef.current;
+    const toTransform = isRectVisibleInViewport(liveOrigin)
+      ? computeUniformFlipTransform(liveOrigin, restingRect)
+      : 'translate3d(0, 8px, 0) scale(0.96)';
+
+    const duration = 130;
+    overlayEl.animate([{ opacity: startOverlayOpacity }, { opacity: 0 }], {
+      duration,
+      easing: 'ease-in',
+      fill: 'forwards',
+    });
+    const viewerAnim = viewerEl.animate(
+      [
+        { transform: startTransform, opacity: startOpacity },
+        { transform: toTransform, opacity: 0 },
+      ],
+      {
+        duration,
+        easing: 'cubic-bezier(0.4, 0, 1, 1)',
+        fill: 'forwards',
+      },
+    );
+
+    void viewerAnim.finished.then(onClose, onClose);
+  }, [getOriginRect, onClose]);
 
   const jsonInfo = useMemo(
     () => (classification.kind === 'json' ? tryPrettyJson(data.text, data.truncated) : null),
@@ -246,20 +424,21 @@ export function FullscreenViewer({
         if (searchOpen) {
           closeSearch();
         } else {
-          onClose();
+          requestClose();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isMarkdownRendered, onClose, searchOpen]);
+  }, [isMarkdownRendered, requestClose, searchOpen]);
 
   const handleCopy = () => {
+    if (isUpgrading) return;
     getCeciliaSdk()
       .clipboard.writeText(displayText)
       .then(() => {
         setCopied(true);
-        toast('已复制文件内容');
+        toast(data.truncated ? `已复制前 ${formatBytes(data.previewBytes)} 内容` : '已复制文件内容');
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
       })
@@ -268,23 +447,34 @@ export function FullscreenViewer({
 
   const onBackdropClick = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target === event.currentTarget) {
-      onClose();
+      requestClose();
     }
   };
 
-  const visibleLines = lines.length > renderedLimit ? lines.slice(0, renderedLimit) : lines;
+  const visibleLines = useMemo(
+    () => (lines.length > renderedLimit ? lines.slice(0, renderedLimit) : lines),
+    [lines, renderedLimit],
+  );
+  const tokenizedLines = useMemo(
+    () => (isMarkdownRendered ? [] : visibleLines.map((line) => tokenizeLine(line, classification.syntax))),
+    [classification.syntax, isMarkdownRendered, visibleLines],
+  );
   const remainingLines = lines.length - visibleLines.length;
   const modKeyLabel = getCeciliaSdk().env.platform === 'darwin' ? '⌘F' : 'Ctrl+F';
 
   return (
     <div
+      ref={overlayRef}
       className="fp-overlay app-no-drag"
       role="dialog"
       aria-modal="true"
       aria-label={`文件预览：${fileName}`}
       onClick={onBackdropClick}
     >
-      <div className={`fp-viewer${maximized ? ' fp-viewer-max' : ''}`}>
+      <div
+        ref={viewerRef}
+        className={`fp-viewer${maximized ? ' fp-viewer-max' : ''}${animating ? ' fp-viewer-animating' : ''}`}
+      >
         {/* Top bar */}
         <header className="fp-viewer-header select-none">
           <div className="fp-viewer-title-group">
@@ -293,9 +483,16 @@ export function FullscreenViewer({
               {fileName}
             </span>
             <span className="fp-meta-text">
-              {lines.length.toLocaleString('zh-CN')} 行 · {formatBytes(data.totalBytes)}
+              {lines.length.toLocaleString('zh-CN')}
+              {data.truncated ? '+' : ''} 行 · {formatBytes(data.totalBytes)}
               {data.encoding === 'gb18030' ? ' · GB18030' : ''}
             </span>
+            {isUpgrading && (
+              <span className="fp-loading-inline">
+                <Spinner size="sm" />
+                <span>加载完整内容…</span>
+              </span>
+            )}
           </div>
 
           <div className="fp-viewer-toolbar">
@@ -386,7 +583,8 @@ export function FullscreenViewer({
             <button
               type="button"
               className="fp-action-btn fp-viewer-copy-btn"
-              title="复制全部预览内容"
+              disabled={isUpgrading}
+              title={isUpgrading ? '正在加载完整内容…' : '复制全部预览内容'}
               onClick={handleCopy}
             >
               {copied ? <CheckIcon /> : <CopyIcon />}
@@ -408,7 +606,7 @@ export function FullscreenViewer({
               className="fp-icon-btn fp-viewer-btn fp-viewer-close"
               title="关闭 (Esc)"
               aria-label="关闭"
-              onClick={onClose}
+              onClick={requestClose}
             >
               <CloseIcon />
             </button>
@@ -428,6 +626,7 @@ export function FullscreenViewer({
               onChange={(event) => setSearchQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
+                  if (event.nativeEvent.isComposing) return;
                   event.preventDefault();
                   stepMatch(event.shiftKey ? -1 : 1);
                 } else if (event.key === 'Escape') {
@@ -488,8 +687,7 @@ export function FullscreenViewer({
             <div className={`fp-code-wrap fp-viewer-code selectable${wordWrap ? ' fp-wrap' : ''}`}>
               <table className="fp-code-table">
                 <tbody>
-                  {visibleLines.map((line, idx) => {
-                    const tokens = tokenizeLine(line, classification.syntax);
+                  {tokenizedLines.map((tokens, idx) => {
                     const isActiveRow = activeLineIndex === idx;
                     return (
                       <tr
@@ -552,7 +750,18 @@ export function FullscreenViewer({
         {/* Compact status bar */}
         <footer className="fp-viewer-statusbar select-none">
           <div className="fp-viewer-status-left">
-            {data.truncated ? (
+            {upgradeFailedReason ? (
+              <span className="fp-viewer-status-error">
+                <span>完整内容拉取失败：{upgradeFailedReason}</span>
+                <button
+                  type="button"
+                  className="fp-omitted-link"
+                  onClick={() => void fullQuery.refetch()}
+                >
+                  重试
+                </button>
+              </span>
+            ) : data.truncated ? (
               <span className="fp-trunc-pill">
                 仅预览前 {formatBytes(data.previewBytes)} / 共 {formatBytes(data.totalBytes)}，完整内容请下载查看
               </span>

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import { decodePreviewBytes, looksBinary, parseContentRangeTotal, readResponseCapped } from '../src/decoder.ts';
 import { tokenizeLine, tryPrettyJson } from '../src/highlight.ts';
+import { buildCacheKey, clampMaxBytes } from '../src/main.ts';
 import { classifyFileName, formatBytes, normalizeConfig } from '../src/shared.ts';
 
 describe('classifyFileName', () => {
@@ -125,5 +126,64 @@ describe('decoder & capped stream reader', () => {
     assert.equal(parseContentRangeTotal('bytes 0-10/*'), null);
     assert.equal(formatBytes(1536), '1.5 KB');
     assert.equal(normalizeConfig({ maxPreviewKB: 9999 }).maxPreviewKB, 512);
+  });
+
+  it('handles exact maxBytes vs maxBytes + 1 boundary cleanly', async () => {
+    const exact = new Response(new Uint8Array(8192).fill(0x61), {
+      status: 200,
+      headers: { 'content-length': '8192' },
+    });
+    const resExact = await readResponseCapped(exact, 8192, 8192);
+    assert.equal(resExact.bytes.byteLength, 8192);
+    assert.equal(resExact.truncated, false);
+
+    const over = new Response(new Uint8Array(8193).fill(0x61), {
+      status: 200,
+      headers: { 'content-length': '8193' },
+    });
+    const resOver = await readResponseCapped(over, 8192, 8193);
+    assert.equal(resOver.bytes.byteLength, 8192);
+    assert.equal(resOver.truncated, true);
+    assert.equal(resOver.totalBytes, 8193);
+  });
+});
+
+describe('config normalization and cache key limits', () => {
+  it('clamps cardWidth, expandedWidth, and expandedMaxHeight safely', () => {
+    const narrow = normalizeConfig({ cardWidth: 100, expandedWidth: 200, expandedMaxHeight: 100 });
+    assert.equal(narrow.cardWidth, 320);
+    assert.equal(narrow.expandedWidth, 460);
+    assert.equal(narrow.expandedMaxHeight, 200);
+
+    const inverted = normalizeConfig({ cardWidth: 680, expandedWidth: 500, expandedMaxHeight: 0 });
+    assert.equal(inverted.cardWidth, 680);
+    assert.equal(inverted.expandedWidth, 680);
+    assert.equal(inverted.expandedMaxHeight, 0);
+
+    const negative = normalizeConfig({ cardWidth: 9999, expandedWidth: 9999, expandedMaxHeight: -50 });
+    assert.equal(negative.cardWidth, 760);
+    assert.equal(negative.expandedWidth, 1100);
+    assert.equal(negative.expandedMaxHeight, 0);
+  });
+
+  it('keeps hashed cache keys well under Cecilia 128-char limit and allows 8 KB peek', () => {
+    const baseReq = {
+      peer: { scene: 'friend' as const, uin: 2512110209 },
+      fileId: `/very-long-c2c-file-id-${'a'.repeat(120)}`,
+      hash: 'b'.repeat(96),
+      outgoing: false,
+      name: 'offpic.json',
+      size: 20480,
+      maxBytes: 8192,
+    };
+    const keyPeek = buildCacheKey(baseReq, 8192);
+    const keyFull = buildCacheKey(baseReq, 102400);
+    assert.equal(keyPeek.length, 67);
+    assert.ok(keyPeek.length <= 128);
+    assert.notEqual(keyPeek, keyFull);
+
+    assert.equal(clampMaxBytes(8192), 8192);
+    assert.equal(clampMaxBytes(1024), 4096);
+    assert.equal(clampMaxBytes(9999999), 512 * 1024);
   });
 });

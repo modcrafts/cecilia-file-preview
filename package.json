@@ -1,6 +1,6 @@
 {
   "name": "cecilia-file-preview",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Discord-style inline preview plugin for JSON, Markdown, code, and text files in Cecilia",
   "license": "GPL-3.0-only",
