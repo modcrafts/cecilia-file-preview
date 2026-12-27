@@ -1,0 +1,79 @@
+{
+  "$schema": "./node_modules/@acidify/cecilia-plugin-sdk/manifest.schema.json",
+  "apiVersion": 1,
+  "id": "file-preview",
+  "name": "文件内联预览",
+  "description": "在聊天消息流中以 Discord 风格内联预览 JSON、Markdown、代码与纯文本文件",
+  "version": "1.0.0",
+  "author": "modcrafts",
+  "permissions": ["media:read", "network", "cache"],
+  "main": "main.mjs",
+  "renderer": "renderer.mjs",
+  "styles": "styles.css",
+  "defaultConfig": {
+    "loadMode": "auto",
+    "defaultMarkdownMode": "rendered",
+    "prettyJson": true,
+    "showLineNumbers": true,
+    "wordWrap": false,
+    "maxPreviewKB": 100,
+    "extraExtensions": []
+  },
+  "configSchema": {
+    "loadMode": {
+      "type": "enum",
+      "title": "加载方式",
+      "description": "自动模式下文件进入视野即加载预览；手动模式需点击预览按钮",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "进入视野自动预览" },
+        { "value": "manual", "label": "手动点击预览" }
+      ]
+    },
+    "defaultMarkdownMode": {
+      "type": "enum",
+      "title": "Markdown 默认视图",
+      "description": "预览 .md 文件时默认显示渲染排版或原始源码",
+      "default": "rendered",
+      "options": [
+        { "value": "rendered", "label": "渲染预览" },
+        { "value": "source", "label": "源码预览" }
+      ]
+    },
+    "prettyJson": {
+      "type": "boolean",
+      "title": "自动格式化 JSON",
+      "description": "对完整合法的 JSON 文件自动缩进美化，仍可在卡片中切换原始文本",
+      "default": true
+    },
+    "showLineNumbers": {
+      "type": "boolean",
+      "title": "显示行号",
+      "description": "在源码与代码预览视图中显示左侧行号栏",
+      "default": true
+    },
+    "wordWrap": {
+      "type": "boolean",
+      "title": "代码自动换行",
+      "description": "关闭时保持单行横向滚动，避免长代码折行",
+      "default": false
+    },
+    "maxPreviewKB": {
+      "type": "number",
+      "title": "单文件预览上限 (KB)",
+      "description": "超过上限的文件仅流式读取开头部分进行截断预览",
+      "default": 100,
+      "min": 16,
+      "max": 512,
+      "step": 16
+    },
+    "extraExtensions": {
+      "type": "string-list",
+      "title": "额外预览扩展名",
+      "description": "附加允许内联预览的文件后缀，如 .prisma、.graphql",
+      "default": [],
+      "placeholder": ".prisma",
+      "maxItems": 30
+    }
+  }
+}
