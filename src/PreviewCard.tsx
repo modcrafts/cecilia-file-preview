@@ -1,13 +1,14 @@
-import type { Peer, Segment } from '@acidify/cecilia-plugin-sdk/model';
+import type { Segment } from '@acidify/cecilia-plugin-sdk/model';
 import {
   type ContentFileContext,
   getCeciliaSdk,
   type RendererExtensionContext,
 } from '@acidify/cecilia-plugin-sdk/renderer';
-import { Button, Dialog, MessageSegments, Skeleton, Spinner, toast } from '@acidify/cecilia-plugin-sdk/ui';
+import { MessageSegments, Skeleton, Spinner, toast } from '@acidify/cecilia-plugin-sdk/ui';
 import { useQuery } from '@tanstack/react-query';
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
+import { FullscreenViewer } from './FullscreenViewer.tsx';
 import { tokenizeLine, tryPrettyJson } from './highlight.ts';
 import {
   type FileClassification,
@@ -22,7 +23,6 @@ export type FileSegment = Extract<Segment, { type: 'file' }>;
 
 const collapsedVisibleLines = 12;
 const expandedMaxLines = 200;
-const dialogMaxLines = 2000;
 
 function CopyIcon() {
   return (
@@ -141,129 +141,6 @@ function CodeLinesView({ lines, totalLines, maxLines, syntax, showLineNumbers, w
         <div className="fp-omitted-hint select-none">还有 {omitted.toLocaleString('zh-CN')} 行未在此处展开，可点击全屏查看或下载完整文件</div>
       )}
     </div>
-  );
-}
-
-interface FullscreenPreviewDialogProps {
-  fileName: string;
-  classification: FileClassification;
-  peer: Peer;
-  data: Extract<PreviewResult, { status: 'ok' }>;
-  config: FilePreviewConfig;
-  initialMarkdownMode: MarkdownViewMode;
-  initialPrettyJson: boolean;
-  initialWordWrap: boolean;
-  onClose: () => void;
-}
-
-function FullscreenPreviewDialog({
-  fileName,
-  classification,
-  peer,
-  data,
-  config,
-  initialMarkdownMode,
-  initialPrettyJson,
-  initialWordWrap,
-  onClose,
-}: FullscreenPreviewDialogProps) {
-  const [mdMode, setMdMode] = useState<MarkdownViewMode>(initialMarkdownMode);
-  const [prettyJson, setPrettyJson] = useState(initialPrettyJson);
-  const [wordWrap, setWordWrap] = useState(initialWordWrap);
-  const [copied, setCopied] = useState(false);
-
-  const jsonInfo = useMemo(
-    () => (classification.kind === 'json' ? tryPrettyJson(data.text, data.truncated) : null),
-    [classification.kind, data.text, data.truncated],
-  );
-
-  const displayText =
-    classification.kind === 'json' && prettyJson && jsonInfo?.isValidJson ? jsonInfo.formatted : data.text;
-  const lines = useMemo(() => (displayText.length === 0 ? [] : displayText.split('\n')), [displayText]);
-
-  const handleCopy = () => {
-    getCeciliaSdk()
-      .clipboard.writeText(displayText)
-      .then(() => {
-        setCopied(true);
-        toast('已复制预览内容');
-        window.setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => toast.danger('复制失败'));
-  };
-
-  return (
-    <Dialog
-      isOpen
-      onClose={onClose}
-      title={
-        <div className="fp-dialog-title">
-          <span className="fp-dialog-filename" title={fileName}>
-            {fileName}
-          </span>
-          <span className="fp-badge">{classification.languageLabel}</span>
-          <span className="fp-meta-text">
-            {lines.length.toLocaleString('zh-CN')} 行 · {formatBytes(data.totalBytes)}
-          </span>
-        </div>
-      }
-      footer={
-        <div className="fp-dialog-footer">
-          <div className="fp-dialog-footer-left">
-            {data.truncated && (
-              <span className="fp-trunc-inline">
-                仅展示前 {formatBytes(data.previewBytes)} / 共 {formatBytes(data.totalBytes)}
-              </span>
-            )}
-          </div>
-          <div className="fp-dialog-footer-actions">
-            {classification.kind === 'markdown' && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onPress={() => setMdMode((m) => (m === 'rendered' ? 'source' : 'rendered'))}
-              >
-                {mdMode === 'rendered' ? '查看源码' : '渲染视图'}
-              </Button>
-            )}
-            {classification.kind === 'json' && jsonInfo?.isValidJson && jsonInfo.differs && (
-              <Button variant="secondary" size="sm" onPress={() => setPrettyJson((p) => !p)}>
-                {prettyJson ? '原始文本' : '格式化 JSON'}
-              </Button>
-            )}
-            {(classification.kind !== 'markdown' || mdMode === 'source') && (
-              <Button variant="secondary" size="sm" onPress={() => setWordWrap((w) => !w)}>
-                {wordWrap ? '取消换行' : '自动换行'}
-              </Button>
-            )}
-            <Button variant="secondary" size="sm" onPress={handleCopy}>
-              {copied ? '已复制' : '复制内容'}
-            </Button>
-            <Button variant="primary" size="sm" onPress={onClose}>
-              关闭
-            </Button>
-          </div>
-        </div>
-      }
-      className="fp-dialog"
-    >
-      <div className="fp-dialog-body">
-        {classification.kind === 'markdown' && mdMode === 'rendered' ? (
-          <div className="fp-md-view selectable">
-            <MessageSegments segments={[{ type: 'markdown', content: data.text }]} peer={peer} outgoing={false} />
-          </div>
-        ) : (
-          <CodeLinesView
-            lines={lines}
-            totalLines={lines.length}
-            maxLines={dialogMaxLines}
-            syntax={classification.syntax}
-            showLineNumbers={config.showLineNumbers}
-            wordWrap={wordWrap}
-          />
-        )}
-      </div>
-    </Dialog>
   );
 }
 
@@ -394,7 +271,7 @@ export function InlineFilePreviewCard({
     if (!okData) return;
     const key = `file-preview:${fileContext.peer.scene}:${fileContext.peer.uin}:${segment.fileId}`;
     ctx.overlays.open(key, ({ close }) => (
-      <FullscreenPreviewDialog
+      <FullscreenViewer
         fileName={segment.name}
         classification={classification}
         peer={fileContext.peer}

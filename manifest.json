@@ -4,7 +4,7 @@
   "id": "file-preview",
   "name": "文件内联预览",
   "description": "在聊天消息流中以 Discord 风格内联预览 JSON、Markdown、代码与纯文本文件",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "modcrafts",
   "permissions": ["media:read", "network", "cache"],
   "main": "main.mjs",
