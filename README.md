@@ -143,7 +143,7 @@ pnpm build
 
 ## 许可
 
-[GPL-3.0-only](./package.json)。
+[GPL-3.0-only](LICENSE)。
 
 没有花哨条款，也没有夹带。规矩写在前头，后来人好做事。
 
