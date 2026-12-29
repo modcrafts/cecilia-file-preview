@@ -4,12 +4,18 @@
   "id": "file-preview",
   "name": "文件内联预览",
   "description": "在聊天消息流中以 Discord 风格内联预览 JSON、Markdown、代码与纯文本文件",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "modcrafts",
+  "minCeciliaVersion": "0.26.2",
   "permissions": ["media:read", "network", "cache"],
   "main": "main.mjs",
   "renderer": "renderer.mjs",
   "styles": "styles.css",
+  "update": {
+    "provider": "github-release",
+    "repo": "modcrafts/cecilia-file-preview",
+    "assetPattern": "file-preview-*.zip"
+  },
   "defaultConfig": {
     "loadMode": "auto",
     "defaultMarkdownMode": "rendered",

@@ -1,4 +1,6 @@
+import { validatePluginManifest } from '@acidify/cecilia-plugin-sdk/vite';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import { decodePreviewBytes, looksBinary, parseContentRangeTotal, readResponseCapped } from '../src/decoder.ts';
@@ -185,5 +187,22 @@ describe('config normalization and cache key limits', () => {
     assert.equal(clampMaxBytes(8192), 8192);
     assert.equal(clampMaxBytes(1024), 4096);
     assert.equal(clampMaxBytes(9999999), 512 * 1024);
+  });
+
+  it('keeps manifest.json valid with declarative GitHub Release auto-update and matching version', () => {
+    const manifestRaw = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+    const pkgRaw = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      version: string;
+    };
+    const manifest = validatePluginManifest(manifestRaw);
+
+    assert.equal(manifest.id, 'file-preview');
+    assert.equal(manifest.version, pkgRaw.version);
+    assert.equal(manifest.minCeciliaVersion, '0.26.2');
+    assert.deepEqual(manifest.update, {
+      provider: 'github-release',
+      repo: 'modcrafts/cecilia-file-preview',
+      assetPattern: 'file-preview-*.zip',
+    });
   });
 });

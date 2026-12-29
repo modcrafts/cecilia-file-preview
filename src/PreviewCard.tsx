@@ -1,4 +1,4 @@
-import type { Segment } from '@acidify/cecilia-plugin-sdk/model';
+import { peerKey, type Segment } from '@acidify/cecilia-plugin-sdk/model';
 import {
   type ContentFileContext,
   getCeciliaSdk,
@@ -269,8 +269,7 @@ export function InlineFilePreviewCard({
 
   const query = useQuery({
     queryKey: ctx.rpc.queryKey('preview', [
-      fileContext.peer.scene,
-      fileContext.peer.uin,
+      peerKey(fileContext.peer),
       segment.fileId,
       segment.hash ?? '',
       requestedBytes,
@@ -391,9 +390,7 @@ export function InlineFilePreviewCard({
     event.stopPropagation();
     if (!okData) return;
     setHasExpandedOnce(true);
-    const originRect = containerRef.current?.getBoundingClientRect() ?? null;
-    const getOriginRect = () => containerRef.current?.getBoundingClientRect() ?? null;
-    const key = `file-preview:${fileContext.peer.scene}:${fileContext.peer.uin}:${segment.fileId}`;
+    const key = `file-preview:${peerKey(fileContext.peer)}:${segment.fileId}`;
     ctx.overlays.open(key, ({ close }) => (
       <FullscreenViewer
         ctx={ctx}
@@ -407,8 +404,6 @@ export function InlineFilePreviewCard({
         initialMarkdownMode={mdMode}
         initialPrettyJson={prettyJson}
         initialWordWrap={wordWrap}
-        originRect={originRect}
-        getOriginRect={getOriginRect}
         onClose={close}
       />
     ));
@@ -463,9 +458,9 @@ export function InlineFilePreviewCard({
               {isPeekOnly
                 ? `预览前 ${formatBytes(okData.previewBytes)}`
                 : `${lines.length.toLocaleString('zh-CN')}${okData.truncated ? '+' : ''} 行`}
-              {okData.encoding === 'gb18030' ? ' · GB18030' : ''}
             </span>
           )}
+          {okData?.encoding === 'gb18030' && <span className="fp-meta-text">GB18030</span>}
           {query.isFetching && (
             <span className="fp-loading-inline">
               <Spinner size="sm" />

@@ -1,7 +1,7 @@
 /* Cecilia File Inline Preview (Discord-style) — theme-aware semantic styling */
 
 .fp-card,
-.fp-overlay {
+.fp-viewer {
   /* Light mode syntax highlight palette */
   --fp-tok-key: #0b5cad;
   --fp-tok-string: #1a7f37;
@@ -21,9 +21,9 @@
 }
 
 .dark .fp-card,
-.dark .fp-overlay,
+.dark .fp-viewer,
 :root.dark .fp-card,
-:root.dark .fp-overlay {
+:root.dark .fp-viewer {
   /* Dark mode syntax highlight palette */
   --fp-tok-key: #79c0ff;
   --fp-tok-string: #7ee787;
@@ -111,6 +111,13 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
   flex-shrink: 0;
 }
 
+.fp-meta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .fp-meta-text {
   color: var(--muted);
   font-size: 11px;
@@ -138,7 +145,6 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
 .fp-action-btn,
 .fp-icon-btn,
 .fp-expand-btn,
-.fp-seg-btn,
 .fp-omitted-link {
   outline: none;
 }
@@ -146,7 +152,6 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
 .fp-action-btn:focus-visible,
 .fp-icon-btn:focus-visible,
 .fp-expand-btn:focus-visible,
-.fp-seg-btn:focus-visible,
 .fp-omitted-link:focus-visible {
   box-shadow: 0 0 0 2px var(--focus, var(--accent-soft-foreground));
 }
@@ -546,42 +551,47 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
   background: var(--default-hover) !important;
 }
 
-/* Fullscreen File Viewer Overlay (wide, IDE/Discord-grade reader with FLIP zoom) */
-.fp-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(4px);
-}
-
+/* Fullscreen File Viewer Dialog (hosted inside Cecilia SDK <Dialog chrome="none" scroll="inside">) */
 .fp-viewer {
   display: flex;
   flex-direction: column;
-  width: min(980px, calc(100vw - 48px));
+  width: min(980px, calc(100vw - 80px));
   height: min(82vh, 780px);
-  max-width: 100%;
+  max-width: none;
   max-height: 100%;
+  padding: 0;
   overflow: hidden;
   border-radius: 16px;
   border: 1px solid var(--separator);
   background: var(--surface);
   color: var(--foreground);
-  box-shadow: var(--overlay-shadow, 0 24px 60px rgba(0, 0, 0, 0.35));
   transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1), height 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.fp-viewer-animating {
-  will-change: transform, opacity;
+.fp-viewer-max {
+  width: calc(100vw - 80px);
+  height: calc(100vh - 80px);
 }
 
-.fp-viewer-max {
-  width: calc(100vw - 32px);
-  height: calc(100vh - 64px);
+@media (max-width: 639px) {
+  .fp-viewer {
+    width: calc(100vw - 32px);
+  }
+
+  .fp-viewer-max {
+    width: calc(100vw - 32px);
+    height: calc(100vh - 32px);
+  }
+}
+
+[data-motion='reduce'] .fp-viewer {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-viewer {
+    transition: none;
+  }
 }
 
 .fp-viewer-header {
@@ -604,6 +614,7 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
 }
 
 .fp-viewer-filename {
+  margin: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13.5px;
   font-weight: 600;
@@ -625,39 +636,6 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
   height: 16px;
   margin: 0 4px;
   background: var(--separator);
-}
-
-/* Segmented control inside header */
-.fp-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--default);
-  gap: 2px;
-}
-
-.fp-seg-btn {
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  padding: 3px 9px;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 18px;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
-}
-
-.fp-seg-btn:hover {
-  color: var(--foreground);
-}
-
-.fp-seg-active {
-  background: var(--surface);
-  color: var(--foreground);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .fp-viewer-btn {
@@ -731,13 +709,19 @@ div[class*="max-w-(--bubble-max-w)"]:has(.fp-card) {
   background: var(--background);
 }
 
-/* Lock scroll overflow and immediately suppress Cecilia's portal OverlayScrollbars during open/close flight */
-.fp-viewer-animating .fp-viewer-body {
+/* Suppress Cecilia's portal OverlayScrollbars while the dialog enters/exits or resizes */
+[data-entering='true'] .fp-viewer .fp-viewer-body,
+[data-exiting='true'] .fp-viewer .fp-viewer-body,
+.fp-viewer-resizing .fp-viewer-body {
   overflow: hidden;
 }
 
-body:has(.fp-viewer-animating) .overlay-scrollbar-root,
-body:has(.fp-viewer-animating) .overlay-scrollbar {
+body:has([data-entering='true'] .fp-viewer) .overlay-scrollbar-root,
+body:has([data-entering='true'] .fp-viewer) .overlay-scrollbar,
+body:has([data-exiting='true'] .fp-viewer) .overlay-scrollbar-root,
+body:has([data-exiting='true'] .fp-viewer) .overlay-scrollbar,
+body:has(.fp-viewer-resizing) .overlay-scrollbar-root,
+body:has(.fp-viewer-resizing) .overlay-scrollbar {
   visibility: hidden !important;
   opacity: 0 !important;
   transition: none !important;
@@ -839,7 +823,7 @@ body:has(.fp-viewer-animating) .overlay-scrollbar {
 .fp-viewer-status-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   flex-shrink: 0;
   opacity: 0.8;
 }

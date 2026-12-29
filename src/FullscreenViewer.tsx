@@ -1,8 +1,8 @@
-import type { Peer } from '@acidify/cecilia-plugin-sdk/model';
+import { type Peer, peerKey } from '@acidify/cecilia-plugin-sdk/model';
 import { getCeciliaSdk, type RendererExtensionContext } from '@acidify/cecilia-plugin-sdk/renderer';
-import { MessageSegments, Spinner, toast } from '@acidify/cecilia-plugin-sdk/ui';
+import { Dialog, MessageSegments, type PluginTabItem, Spinner, Tabs, toast } from '@acidify/cecilia-plugin-sdk/ui';
 import { useQuery } from '@tanstack/react-query';
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { tokenizeLine, tryPrettyJson } from './highlight.ts';
 import {
@@ -16,6 +16,16 @@ import {
 
 const initialDialogLines = 1500;
 const lineLoadStep = 2000;
+
+const markdownTabItems: readonly PluginTabItem[] = [
+  { id: 'rendered', label: '渲染' },
+  { id: 'source', label: '源码' },
+];
+
+const jsonTabItems: readonly PluginTabItem[] = [
+  { id: 'pretty', label: '美化' },
+  { id: 'raw', label: '原始' },
+];
 
 function SearchIcon() {
   return (
@@ -137,33 +147,7 @@ export interface FullscreenViewerProps {
   initialMarkdownMode: MarkdownViewMode;
   initialPrettyJson: boolean;
   initialWordWrap: boolean;
-  originRect?: DOMRect | null;
-  getOriginRect?: () => DOMRect | null;
   onClose: () => void;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof document !== 'undefined') {
-    const mode = document.documentElement.dataset.motion;
-    if (mode === 'reduce') return true;
-    if (mode === 'full') return false;
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-  return false;
-}
-
-function isRectVisibleInViewport(rect: DOMRect | null | undefined): rect is DOMRect {
-  if (!rect || rect.width < 16 || rect.height < 16) return false;
-  return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
-}
-
-function computeUniformFlipTransform(from: DOMRect, to: DOMRect): string {
-  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
-  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
-  const scale = Math.min(1, Math.max(0.42, Math.min(from.width / to.width, from.height / to.height)));
-  return `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
 }
 
 export function FullscreenViewer({
@@ -178,14 +162,11 @@ export function FullscreenViewer({
   initialMarkdownMode,
   initialPrettyJson,
   initialWordWrap,
-  originRect,
-  getOriginRect,
   onClose,
 }: FullscreenViewerProps) {
   const fullQuery = useQuery({
     queryKey: ctx.rpc.queryKey('preview', [
-      fullRequest.peer.scene,
-      fullRequest.peer.uin,
+      peerKey(fullRequest.peer),
       fullRequest.fileId,
       fullRequest.hash ?? '',
       fullRequest.maxBytes,
@@ -210,21 +191,19 @@ export function FullscreenViewer({
           : null
       : null;
 
+  const [open, setOpen] = useState(true);
   const [mdMode, setMdMode] = useState<MarkdownViewMode>(initialMarkdownMode);
   const [prettyJson, setPrettyJson] = useState(initialPrettyJson);
   const [showLineNumbers, setShowLineNumbers] = useState(config.showLineNumbers);
   const [wordWrap, setWordWrap] = useState(initialWordWrap);
   const [maximized, setMaximized] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [renderedLimit, setRenderedLimit] = useState(initialDialogLines);
-  const [animating, setAnimating] = useState(() => !prefersReducedMotion());
 
-  // FLIP animation refs (capture initial originRect once so open animation never replays)
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const viewerRef = useRef<HTMLDivElement>(null);
-  const initialOriginRef = useRef(originRect);
-  const openAnimsRef = useRef<Animation[]>([]);
   const closingRef = useRef(false);
+  const closeTimerRef = useRef<number>(undefined);
+  const resizeTimerRef = useRef<number>(undefined);
 
   // In-viewer find state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -235,113 +214,34 @@ export function FullscreenViewer({
   const rowRefs = useRef(new Map<number, HTMLTableRowElement>());
   const copyTimerRef = useRef<number>(undefined);
 
-  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimerRef.current);
+      window.clearTimeout(closeTimerRef.current);
+      window.clearTimeout(resizeTimerRef.current);
+    },
+    [],
+  );
 
-  // FLIP open animation via Web Animations API (uniform scale, no overshoot, overflow locked during flight).
-  useLayoutEffect(() => {
-    const overlayEl = overlayRef.current;
-    const viewerEl = viewerRef.current;
-    if (!overlayEl || !viewerEl || prefersReducedMotion()) {
-      setAnimating(false);
-      return;
-    }
-
-    const origin = initialOriginRef.current;
-    const finalRect = viewerEl.getBoundingClientRect();
-    const fromTransform = isRectVisibleInViewport(origin)
-      ? computeUniformFlipTransform(origin, finalRect)
-      : 'translate3d(0, 8px, 0) scale(0.96)';
-
-    const overlayAnim = overlayEl.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: 140,
-      easing: 'ease-out',
-    });
-    const viewerAnim = viewerEl.animate(
-      [
-        { transform: fromTransform, opacity: 0.72 },
-        { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
-      ],
-      {
-        duration: 165,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-      },
-    );
-    openAnimsRef.current = [overlayAnim, viewerAnim];
-
-    let cancelled = false;
-    void viewerAnim.finished
-      .catch(() => undefined)
-      .finally(() => {
-        openAnimsRef.current = [];
-        if (!cancelled && !closingRef.current) {
-          setAnimating(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      overlayAnim.cancel();
-      viewerAnim.cancel();
-      openAnimsRef.current = [];
-    };
-  }, []);
+  const toggleMaximized = () => {
+    setMaximized((m) => !m);
+    if (getCeciliaSdk().env.getReducedMotion()) return;
+    setResizing(true);
+    window.clearTimeout(resizeTimerRef.current);
+    resizeTimerRef.current = window.setTimeout(() => setResizing(false), 200);
+  };
 
   const requestClose = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
-
-    const overlayEl = overlayRef.current;
-    const viewerEl = viewerRef.current;
-    if (!overlayEl || !viewerEl || prefersReducedMotion()) {
-      for (const anim of openAnimsRef.current) anim.cancel();
-      openAnimsRef.current = [];
+    setOpen(false);
+    if (getCeciliaSdk().env.getReducedMotion()) {
       onClose();
       return;
     }
-
-    // Capture current animated visual state before cancelling any in-flight open animation.
-    const computedViewer = window.getComputedStyle(viewerEl);
-    const startTransform = computedViewer.transform && computedViewer.transform !== 'none'
-      ? computedViewer.transform
-      : 'translate3d(0, 0, 0) scale(1)';
-    const startOpacity = Number.parseFloat(computedViewer.opacity) || 1;
-    const startOverlayOpacity = Number.parseFloat(window.getComputedStyle(overlayEl).opacity) || 1;
-
-    for (const anim of openAnimsRef.current) anim.cancel();
-    openAnimsRef.current = [];
-
-    // Lock body overflow synchronously and mark inert so Cecilia's OverlayScrollbars detaches without global resize.
-    viewerEl.classList.add('fp-viewer-animating');
-    overlayEl.setAttribute('aria-hidden', 'true');
-    overlayEl.inert = true;
-    overlayEl.style.pointerEvents = 'none';
-
-    const restingRect = viewerEl.getBoundingClientRect();
-    const liveOrigin = getOriginRect?.() ?? initialOriginRef.current;
-    const toTransform = isRectVisibleInViewport(liveOrigin)
-      ? computeUniformFlipTransform(liveOrigin, restingRect)
-      : 'translate3d(0, 8px, 0) scale(0.96)';
-
-    const duration = 130;
-    overlayEl.animate([{ opacity: startOverlayOpacity }, { opacity: 0 }], {
-      duration,
-      easing: 'ease-in',
-      fill: 'forwards',
-    });
-    const viewerAnim = viewerEl.animate(
-      [
-        { transform: startTransform, opacity: startOpacity },
-        { transform: toTransform, opacity: 0 },
-      ],
-      {
-        duration,
-        easing: 'cubic-bezier(0.4, 0, 1, 1)',
-        fill: 'forwards',
-      },
-    );
-
-    void viewerAnim.finished.then(onClose, onClose);
-  }, [getOriginRect, onClose]);
+    // Wait briefly for HeroUI Modal's 100ms exit transition before unmounting the overlay.
+    closeTimerRef.current = window.setTimeout(onClose, 120);
+  }, [onClose]);
 
   const jsonInfo = useMemo(
     () => (classification.kind === 'json' ? tryPrettyJson(data.text, data.truncated) : null),
@@ -409,7 +309,7 @@ export function FullscreenViewer({
     setActiveMatchIdx((curr) => (curr + delta + matchedLineIndices.length) % matchedLineIndices.length);
   };
 
-  // Global keyboard shortcuts inside the viewer: Esc, Ctrl/Cmd+F
+  // Keyboard shortcuts inside the viewer: Ctrl/Cmd+F opens find; Esc closes find first while Dialog handles modal Esc.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
@@ -418,19 +318,15 @@ export function FullscreenViewer({
         openSearch();
         return;
       }
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && searchOpen) {
         event.preventDefault();
         event.stopPropagation();
-        if (searchOpen) {
-          closeSearch();
-        } else {
-          requestClose();
-        }
+        closeSearch();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isMarkdownRendered, requestClose, searchOpen]);
+  }, [isMarkdownRendered, searchOpen]);
 
   const handleCopy = () => {
     if (isUpgrading) return;
@@ -445,12 +341,6 @@ export function FullscreenViewer({
       .catch(() => toast.danger('复制失败'));
   };
 
-  const onBackdropClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget) {
-      requestClose();
-    }
-  };
-
   const visibleLines = useMemo(
     () => (lines.length > renderedLimit ? lines.slice(0, renderedLimit) : lines),
     [lines, renderedLimit],
@@ -463,29 +353,28 @@ export function FullscreenViewer({
   const modKeyLabel = getCeciliaSdk().env.platform === 'darwin' ? '⌘F' : 'Ctrl+F';
 
   return (
-    <div
-      ref={overlayRef}
-      className="fp-overlay app-no-drag"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`文件预览：${fileName}`}
-      onClick={onBackdropClick}
+    <Dialog
+      isOpen={open}
+      onClose={requestClose}
+      isDismissable={!searchOpen}
+      scroll="inside"
+      chrome="none"
+      className={`fp-viewer${maximized ? ' fp-viewer-max' : ''}${resizing ? ' fp-viewer-resizing' : ''}`}
     >
-      <div
-        ref={viewerRef}
-        className={`fp-viewer${maximized ? ' fp-viewer-max' : ''}${animating ? ' fp-viewer-animating' : ''}`}
-      >
-        {/* Top bar */}
-        <header className="fp-viewer-header select-none">
-          <div className="fp-viewer-title-group">
-            <span className="fp-badge">{classification.languageLabel}</span>
-            <span className="fp-viewer-filename" title={fileName}>
-              {fileName}
-            </span>
-            <span className="fp-meta-text">
-              {lines.length.toLocaleString('zh-CN')}
-              {data.truncated ? '+' : ''} 行 · {formatBytes(data.totalBytes)}
-              {data.encoding === 'gb18030' ? ' · GB18030' : ''}
+      {/* Top bar */}
+      <header className="fp-viewer-header select-none">
+        <div className="fp-viewer-title-group">
+          <span className="fp-badge">{classification.languageLabel}</span>
+          <h2 className="fp-viewer-filename" title={fileName}>
+            {fileName}
+          </h2>
+            <span className="fp-meta-group">
+              <span className="fp-meta-text">
+                {lines.length.toLocaleString('zh-CN')}
+                {data.truncated ? '+' : ''} 行
+              </span>
+              <span className="fp-meta-text">{formatBytes(data.totalBytes)}</span>
+              {data.encoding === 'gb18030' && <span className="fp-meta-text">GB18030</span>}
             </span>
             {isUpgrading && (
               <span className="fp-loading-inline">
@@ -497,52 +386,27 @@ export function FullscreenViewer({
 
           <div className="fp-viewer-toolbar">
             {classification.kind === 'markdown' && (
-              <div className="fp-seg" role="tablist" aria-label="Markdown 视图模式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mdMode === 'rendered'}
-                  className={`fp-seg-btn${mdMode === 'rendered' ? ' fp-seg-active' : ''}`}
-                  onClick={() => {
-                    setMdMode('rendered');
-                    if (searchOpen) closeSearch();
-                  }}
-                >
-                  渲染
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mdMode === 'source'}
-                  className={`fp-seg-btn${mdMode === 'source' ? ' fp-seg-active' : ''}`}
-                  onClick={() => setMdMode('source')}
-                >
-                  源码
-                </button>
-              </div>
+              <Tabs
+                size="sm"
+                aria-label="Markdown 视图模式"
+                selectedKey={mdMode}
+                onSelectionChange={(key) => {
+                  const next = key as MarkdownViewMode;
+                  setMdMode(next);
+                  if (next === 'rendered' && searchOpen) closeSearch();
+                }}
+                items={markdownTabItems}
+              />
             )}
 
             {classification.kind === 'json' && jsonInfo?.isValidJson && jsonInfo.differs && (
-              <div className="fp-seg" role="tablist" aria-label="JSON 格式模式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={prettyJson}
-                  className={`fp-seg-btn${prettyJson ? ' fp-seg-active' : ''}`}
-                  onClick={() => setPrettyJson(true)}
-                >
-                  美化
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!prettyJson}
-                  className={`fp-seg-btn${!prettyJson ? ' fp-seg-active' : ''}`}
-                  onClick={() => setPrettyJson(false)}
-                >
-                  原始
-                </button>
-              </div>
+              <Tabs
+                size="sm"
+                aria-label="JSON 格式模式"
+                selectedKey={prettyJson ? 'pretty' : 'raw'}
+                onSelectionChange={(key) => setPrettyJson(key === 'pretty')}
+                items={jsonTabItems}
+              />
             )}
 
             <div className="fp-viewer-divider" aria-hidden="true" />
@@ -596,7 +460,7 @@ export function FullscreenViewer({
               className="fp-icon-btn fp-viewer-btn"
               title={maximized ? '还原窗口大小' : '铺满窗口'}
               aria-label={maximized ? '还原窗口大小' : '铺满窗口'}
-              onClick={() => setMaximized((m) => !m)}
+              onClick={toggleMaximized}
             >
               <MaximizeIcon maximized={maximized} />
             </button>
@@ -676,7 +540,7 @@ export function FullscreenViewer({
         )}
 
         {/* Scrollable reading surface */}
-        <div ref={bodyRef} className="fp-viewer-body">
+        <div ref={bodyRef} data-scrollbar={!open || resizing ? 'none' : undefined} className="fp-viewer-body">
           {data.text.length === 0 ? (
             <div className="fp-viewer-empty select-none">（空文件）</div>
           ) : isMarkdownRendered ? (
@@ -766,16 +630,17 @@ export function FullscreenViewer({
                 仅预览前 {formatBytes(data.previewBytes)} / 共 {formatBytes(data.totalBytes)}，完整内容请下载查看
               </span>
             ) : (
-              <span>完整文件 · {data.encoding.toUpperCase()}</span>
+              <span className="fp-meta-group">
+                <span>完整文件</span>
+                <span>{data.encoding.toUpperCase()}</span>
+              </span>
             )}
           </div>
-          <div className="fp-viewer-status-right">
-            <span>{modKeyLabel} 查找</span>
-            <span>·</span>
-            <span>Esc 关闭</span>
-          </div>
-        </footer>
-      </div>
-    </div>
+        <div className="fp-viewer-status-right">
+          <span>{modKeyLabel} 查找</span>
+          <span>Esc 关闭</span>
+        </div>
+      </footer>
+    </Dialog>
   );
 }

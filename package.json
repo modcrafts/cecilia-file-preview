@@ -1,6 +1,6 @@
 {
   "name": "cecilia-file-preview",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Discord-style inline preview plugin for JSON, Markdown, code, and text files in Cecilia",
   "license": "GPL-3.0-only",
@@ -15,7 +15,7 @@
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
-    "@acidify/cecilia-plugin-sdk": "^0.26.0",
+    "@acidify/cecilia-plugin-sdk": "^0.27.2",
     "@tanstack/react-query": "^5.90.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",

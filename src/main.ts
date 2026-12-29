@@ -1,4 +1,5 @@
 import { defineMainPlugin } from '@acidify/cecilia-plugin-sdk/main';
+import { peerKey } from '@acidify/cecilia-plugin-sdk/model';
 
 import { createHash } from 'node:crypto';
 
@@ -17,7 +18,7 @@ export function clampMaxBytes(raw: number): number {
 
 export function buildCacheKey(req: PreviewRequest, maxBytes: number): string {
   // Cecilia's managed cache enforces a 128-character key limit, while C2C fileId + hash can exceed 128 chars.
-  const raw = `v1:${req.peer.scene}:${req.peer.uin}:${req.fileId}:${req.hash ?? ''}:${maxBytes}`;
+  const raw = `v1:${peerKey(req.peer)}:${req.fileId}:${req.hash ?? ''}:${maxBytes}`;
   return `v1:${createHash('sha256').update(raw).digest('hex')}`;
 }
 
