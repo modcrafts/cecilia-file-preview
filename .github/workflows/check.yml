@@ -1,0 +1,33 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Verify plugin archive
+        run: |
+          zip="file-preview-$(jq -r .version manifest.json).zip"
+          unzip -t "$zip"
+          ! grep -nE 'from\s+["'\''](react|react/jsx-runtime|@tanstack/react-query)["'\'']' dist/renderer.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: file-preview
+          path: file-preview-*.zip
+          if-no-files-found: error
